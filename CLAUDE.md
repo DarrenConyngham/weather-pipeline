@@ -172,14 +172,15 @@ uv run dbt source freshness --project-dir transform --profiles-dir transform
 | Variable | Purpose |
 |---|---|
 | `DATA_ROOT` | Local path or `s3://bucket/prefix` |
-| `AWS_REGION` | Use `af-south-1` (Cape Town) or another region, but be consistent |
+| `AWS_REGION` | `eu-west-1` (Ireland), where the bucket lives. Chosen over `af-south-1` because that is an opt-in region and costs slightly more, while location makes no practical difference here |
 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | Local development only. In GitHub Actions, prefer OIDC (see phase 4) |
 
 In GitHub Actions, credentials come from repository secrets or an assumed IAM role. They never come from files.
 
 ## AWS and cost guardrails
 
-- Use one S3 bucket with public access blocked, versioning on, and a lifecycle rule moving `raw/` to cheaper storage after 90 days.
+- Use one S3 bucket with public access blocked and versioning on (`darren-weather-pipeline`, `eu-west-1`).
+- Lifecycle: permanently delete noncurrent versions after 30 days, because dbt overwrites the curated Parquet daily. Do **not** add a rule moving `raw/` to cheaper storage classes: raw files are ~1.4 KB, S3 won't transition objects under 128 KB by default, and Standard-IA bills each object as at least 128 KB. A year of raw data is a few MB, so Standard storage costs a fraction of a cent.
 - Use a dedicated IAM principal for the pipeline, scoped to this bucket only (`s3:GetObject`, `s3:PutObject`, `s3:ListBucket`). Never use root or admin credentials.
 - Set an AWS Budget alert at a small monthly amount.
 - Don't add other AWS services without asking.
@@ -190,6 +191,6 @@ Work through these phases in order, and don't skip ahead.
 
 - [x] **Phase 1: walking skeleton.** Ingest one dataset for one location to a local `DATA_ROOT`, then build one staging model, one mart and one chart.
 - [x] **Phase 2: complete and robust.** Add all locations and both datasets, retries, response validation, the dedupe layer, unit tests and dbt tests.
-- [ ] **Phase 3: run in the cloud.** Switch `DATA_ROOT` to S3. Set up `pipeline.yml` on a daily cron (around 04:00 UTC) plus `workflow_dispatch`, set up `ci.yml`, and deploy the dashboard to GitHub Pages.
+- [x] **Phase 3: run in the cloud.** Switch `DATA_ROOT` to S3. Set up `pipeline.yml` on a daily cron (around 04:00 UTC) plus `workflow_dispatch`, set up `ci.yml`, and deploy the dashboard to GitHub Pages.
 - [ ] **Phase 4: production habits.** Replace access keys with GitHub OIDC and an IAM role, add failure notifications and freshness alerts, add a backfill workflow, define the AWS resources in Terraform, and polish the README with an architecture diagram.
 - [ ] **Stretch goals:** add incremental dbt models, compare the forecast API with the archive API (ERA5) for the same hours, add another source (for example a South African weather or air quality feed), or port the pipeline to Option B (Lambda, EventBridge and Athena).
