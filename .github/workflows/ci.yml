@@ -1,0 +1,65 @@
+# Checks every pull request: lint, unit tests, and a full dbt build + dashboard build
+# against small committed fixture files. Needs no AWS access and no secrets.
+name: CI
+
+on:
+  pull_request:
+  workflow_dispatch: # lets you run it by hand from the Actions tab
+
+# Read-only token: CI only needs to check out the code.
+permissions:
+  contents: read
+
+# If a PR gets a new push while CI is still running, cancel the old run.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # A scratch copy of the fixtures (relative to the repo root, where every command runs),
+      # so dbt's curated output is never written into tests/fixtures.
+      DATA_ROOT: ci-data
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10
+        with:
+          version: "0.11.19"
+          enable-cache: true
+
+      # --locked fails if uv.lock is out of date with pyproject.toml.
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Ruff (lint + format)
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+
+      - name: sqlfluff
+        run: uv run sqlfluff lint transform/models
+
+      - name: pytest
+        run: uv run pytest
+
+      # DuckDB won't create missing local folders when dbt writes the marts, so make
+      # curated/ up front (S3 has no real folders, so the daily pipeline doesn't need this).
+      - name: Copy fixture raw data
+        run: |
+          mkdir -p "$DATA_ROOT/curated"
+          cp -R tests/fixtures/raw "$DATA_ROOT/raw"
+
+      - name: dbt deps
+        run: uv run dbt deps --project-dir transform --profiles-dir transform
+
+      # Models, seeds, unit tests and data tests. Source freshness is skipped on purpose:
+      # the fixtures are old by design, so it would always fail here.
+      - name: dbt build
+        run: uv run dbt build --project-dir transform --profiles-dir transform
+
+      - name: Dashboard build
+        run: uv run python dashboard/build.py
