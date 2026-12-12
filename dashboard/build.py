@@ -77,6 +77,17 @@ def load_air_quality(parquet_path: str) -> list[dict]:
     return rows
 
 
+def configure_s3() -> None:
+    """Let DuckDB's default connection read s3:// paths.
+
+    Mirrors the secret in transform/profiles.yml: credentials come only from AWS_*
+    environment variables (CHAIN 'env'), never from ~/.aws. INSTALL is a no-op when
+    the extension is already installed.
+    """
+    duckdb.execute("INSTALL httpfs; LOAD httpfs; INSTALL aws; LOAD aws;")
+    duckdb.execute("CREATE OR REPLACE SECRET (TYPE s3, PROVIDER credential_chain, CHAIN 'env')")
+
+
 def _fetch_dicts(query: str, parquet_path: str) -> list[dict]:
     cursor = duckdb.execute(query, [parquet_path])
     columns = [col[0] for col in cursor.description]
@@ -448,6 +459,8 @@ def main() -> int:
     if not data_root:
         sys.exit("DATA_ROOT is not set (copy .env.example to .env; run with --env-file .env)")
 
+    if data_root.startswith("s3://"):
+        configure_s3()
     parquet_path = f"{data_root}/curated/fct_hourly_conditions.parquet"
     rows = load_hourly(parquet_path)
     if not rows:
