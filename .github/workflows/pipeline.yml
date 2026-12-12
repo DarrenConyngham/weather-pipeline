@@ -1,0 +1,80 @@
+# The daily pipeline: ingest from Open-Meteo into S3, rebuild the dbt models on S3,
+# check freshness, then build the dashboard and publish it to GitHub Pages.
+# Any failing step stops the run and turns it red.
+name: Pipeline
+
+on:
+  schedule:
+    # Every day at 04:00 UTC (06:00 in Cape Town). GitHub may start scheduled runs a
+    # little late when it's busy, which is fine for a daily batch.
+    - cron: "0 4 * * *"
+  workflow_dispatch: # lets you run it by hand from the Actions tab
+
+# Least privilege by default; the deploy job asks for the extra Pages permissions it needs.
+permissions:
+  contents: read
+
+# Never run two pipelines at once, and never cancel one halfway (a cancelled run could
+# leave the curated zone half rebuilt). A second trigger waits for the first to finish.
+concurrency:
+  group: pipeline
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # Not secret, so they live here where you can see them.
+      DATA_ROOT: s3://darren-weather-pipeline/weather-pipeline
+      AWS_REGION: eu-west-1
+      # Secret: stored encrypted in the repo settings and masked as *** in logs.
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.2 # this action publishes exact versions only, no "v10" tag
+        with:
+          version: "0.11.19"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      # Exits non-zero if any fetch fails (after retries), even though the others are saved.
+      - name: Ingest from Open-Meteo to S3
+        run: uv run python -m ingestion.run --dataset all --past-days 2
+
+      - name: dbt deps
+        run: uv run dbt deps --project-dir transform --profiles-dir transform
+
+      - name: dbt build (models + tests)
+        run: uv run dbt build --project-dir transform --profiles-dir transform
+
+      # Warns after 36 h without new raw data (run stays green), errors after 72 h (red).
+      - name: dbt source freshness
+        run: uv run dbt source freshness --project-dir transform --profiles-dir transform
+
+      - name: Build dashboard
+        run: uv run python dashboard/build.py
+
+      - name: Upload dashboard for Pages
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: dashboard/build
+
+  deploy:
+    needs: run
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write # publish to GitHub Pages
+      id-token: write # lets the Pages action prove this run is really from this repo
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deploy
+        uses: actions/deploy-pages@v5
