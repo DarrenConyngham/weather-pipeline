@@ -8,3 +8,14 @@ weather_pipeline:
       path: "{{ env_var('DUCKDB_PATH', 'transform/weather.duckdb') }}"
       external_root: "{{ env_var('DATA_ROOT') }}/curated"
       threads: 1
+      # httpfs lets DuckDB read and write s3:// paths; aws provides the credential_chain provider.
+      extensions: [httpfs, aws]
+      secrets:
+        # S3 credentials come only from AWS_* environment variables (CHAIN 'env'), never
+        # from ~/.aws, so a missing key fails with Access Denied instead of silently using
+        # some other identity. VALIDATION 'none' lets local/CI runs with no AWS variables
+        # still start; nothing touches S3 when DATA_ROOT is a local folder.
+        - type: s3
+          provider: credential_chain
+          chain: env
+          validation: none
